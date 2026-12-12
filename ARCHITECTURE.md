@@ -1,6 +1,6 @@
 # Rust architecture
 
-M1 implements resolution and lock replay. Later stages are proposals. Start with one Cargo package, a thin CLI and library modules. Add modules only when their behavior ships. Keep the resolver synchronous and independent of the transport runtime.
+M1 implements resolution and lock replay. M2 adds registry access and acquisition in the same Cargo package. Installation remains a proposal. The resolver stays synchronous and independent of the transport runtime.
 
 ## Data flow
 
@@ -26,7 +26,17 @@ The binary owns all filesystem access, including reading a single registry.json 
 
 Limits per operation are 8 MiB per document, 4096 registry records or locked artifacts, 16384 effective requests including peers, and 65536 units of peer traversal work (one plus visible peer names per outgoing edge per visited context). Package names allow 214 bytes, versions and ranges 256 bytes and integrity strings 2048 bytes. Every fixture contains name, version and dist with tarball and integrity. The CLI checks the full serialized round trip before replacement. Frozen validation cannot establish the authenticity of a self-consistent edited lock.
 
-## Installation and recovery after M1
+## M2 acquisition
+
+The shared graph driver takes a selection callback and memoizes target keys. The fixture adapter still validates every record. The registry adapter drives MetadataProvider on a Tokio runtime from synchronous code, fetching one immutable npm version map per name in deterministic traversal order. Only selected records need supported manifests and SHA-512. RegistryClient::exact provides independent pinned lookups. Metadata requests are serial. Online resolution and downloads share a reqwest pool with rustls and HTTP/2 support. The ring backend needs a native build toolchain. rcgen and tokio-rustls serve loopback tests only.
+
+Each acquisition groups canonical integrity sets before scheduling bounded Tokio tasks. Cloned clients coordinate identical sets with weakly held async mutexes. Waiters check their own store and may retry after failure. Separate processes may duplicate network work. A bounded channel passes owned Bytes buffers to a blocking worker that hashes and writes once. Clean EOF, digest match and file sync precede publication. Dropping the async work closes incomplete streams. A worker already cleared to publish may finish a verified blob.
+
+The lock is the durable package metadata index. The per-user store uses the directory tree itself as its digest index. Under Emerca/store/v1, sha512/ab/<remaining hex> identifies the blob, filesystem metadata gives size, and sibling .lock files coordinate readers and publishers. No mutable database or trusted verification flags can drift from blob contents. A session file protects tmp/part-* cleanup. Shared sessions coexist during fetch. An exclusive startup pass removes abandoned parts when no session is active. Digest locks cover revalidation and final same-volume rename only. Corruption moves to bad/. No automatic eviction.
+
+The CLI consumes typed events on a separate renderer thread. terminal_size queries stderr on redraw. A single width-aware line avoids multi-line cursor control and the need for indicatif multi-progress state. Only verified cache hits or completed publications advance package counts. Several package identities may share a transfer.
+
+## Proposed installation and recovery after M2
 
 Use a per-user store of verified compressed blobs keyed by digest. Keep metadata separately by registry, package, representation and authentication scope. Lock each digest only for final publication and recheck after contention. Never hold a store lock across a network wait. Avoid acquiring multiple digest locks at once.
 

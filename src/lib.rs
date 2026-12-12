@@ -1,5 +1,8 @@
 #![forbid(unsafe_code)]
+pub mod acquisition;
 mod input;
+pub mod registry;
+mod store;
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use deno_semver::{Version, VersionReq};
@@ -197,6 +200,19 @@ fn registry(data: &[u8]) -> Result<Registry> {
 pub fn resolve(root: &[u8], fixtures: &[u8]) -> Result<Graph> {
     let root = manifest(&json(root)?, true).context("package.json")?;
     let index = registry(fixtures)?;
+    resolve_with(root, "fixture", |n, req| {
+        Ok(index
+            .get(n)
+            .and_then(|items| items.iter().find(|(v, _)| req.matches(v)))
+            .map(|(_, p)| p.clone()))
+    })
+}
+
+fn resolve_with(
+    root: Requests,
+    source: &str,
+    mut select: impl FnMut(&str, &VersionReq) -> Result<Option<Package>>,
+) -> Result<Graph> {
     let mut graph = Graph {
         schema: 2,
         policy: 1,
@@ -219,32 +235,33 @@ pub fn resolve(root: &[u8], fixtures: &[u8]) -> Result<Graph> {
             count += 1;
             ensure!(count <= EDGES, "edge limit exceeded");
             let choice = match cache.entry((n.clone(), s.clone())) {
-                std::collections::btree_map::Entry::Occupied(entry) => *entry.get(),
+                std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
                 std::collections::btree_map::Entry::Vacant(entry) => {
                     let req = range(s)?;
-                    *entry.insert(
-                        index
-                            .get(n)
-                            .and_then(|items| items.iter().find(|(v, _)| req.matches(v)))
-                            .map(|(_, p)| p),
-                    )
+                    let key = if let Some(p) = select(n, &req)? {
+                        let key = format!("{n}@{}", p.version);
+                        if !graph.packages.contains_key(&key) {
+                            ensure!(graph.packages.len() < NODES, "node limit exceeded");
+                            queue.push_back(key.clone());
+                            graph.packages.insert(key.clone(), p);
+                        }
+                        Some(key)
+                    } else {
+                        None
+                    };
+                    entry.insert(key)
                 }
             };
-            let Some(p) = choice else {
+            let Some(key) = choice.as_ref() else {
                 if requests.optional.contains_key(n) {
                     continue;
                 }
                 bail!(
-                    "{} requires {n}@{s}: no matching fixture",
+                    "{} requires {n}@{s}: no matching {source}",
                     if id.is_empty() { "root" } else { &id }
                 )
             };
-            let key = format!("{n}@{}", p.version);
-            if !graph.packages.contains_key(&key) {
-                queue.push_back(key.clone());
-                graph.packages.insert(key.clone(), p.clone());
-            }
-            targets.insert(n.clone(), key);
+            targets.insert(n.clone(), key.clone());
         }
         if id.is_empty() {
             graph.targets = targets
@@ -425,3 +442,5 @@ impl Graph {
         Ok(())
     }
 }
+#[cfg(test)]
+mod registry_tests;

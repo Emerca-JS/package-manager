@@ -1,5 +1,24 @@
 # Performance investigation
 
+## M2 Windows observations
+
+Rust 1.98.0 release, Windows build 26300, Intel i5-1155G7. [Procedure and raw samples](BENCHMARKS.md). Median / nearest-rank p95 in milliseconds over 30 measured blocks per run.
+
+| Scenario | A | B | C |
+| --- | ---: | ---: | ---: |
+| Cold 4 MiB, one job | 145.84 / 219.31 | 430.17 / 535.24 | 330.65 / 429.68 |
+| Cold 4 MiB, four jobs | 61.76 / 79.07 | 283.50 / 449.68 | 203.89 / 300.83 |
+| Warm offline 4 MiB, four jobs | 8.68 / 11.42 | 8.79 / 12.51 | 9.15 / 11.82 |
+| Eight packages sharing 512 KiB | 28.54 / 33.53 | 57.02 / 98.87 | 50.19 / 69.45 |
+| SHA-512 4 MiB | 7.70 / 12.26 | 7.21 / 9.92 | 7.03 / 9.95 |
+| Write and sync 4 MiB | 7.65 / 12.68 | 217.24 / 332.54 | 147.89 / 204.36 |
+
+Each run completed with 569 HTTP requests over four connections including seed and warmups. Each duplicate sample used one request. Each offline sample used zero. Run C delivered about 19.6 MiB/s through verified publication with four jobs versus 12.1 with one. SHA-512 alone reached about 569 MiB/s. Observed process peak working sets were 27.0, 27.0 and 27.4 MiB from PeakWorkingSet64 polled at 25 ms including the server, fixtures and control buffers. Short final peaks may be missed. The storage control varied substantially. No process-tree CPU profile, isolated streaming baseline, remote latency model, adaptive concurrency evidence or comparative install ranking is available.
+
+Downloads use a four-message queue per worker, a 64 KiB buffered writer and incremental SHA-512. Backpressure bounds queued chunks. Explicit job counts avoid speculative adaptive tuning. As reviewed in [RESEARCH.md](RESEARCH.md), [Bun](https://bun.com/docs/pm/global-cache) caches unpacked packages and [pnpm](https://pnpm.io/symlinked-node-modules-structure) shares files from content-addressed storage. Emerca M2 reuses compressed archives across projects and pays a rehash on every warm acquisition. File-level sharing and placement remain outside this benchmark.
+
+## Further investigation
+
 Optimize verified installs. Track elapsed time from process start through successful publication, peak process-tree memory, total CPU, transfer bytes and filesystem work together. Stage durations can overlap. Use critical-path traces rather than adding concurrent spans.
 
 | Hypothesis | Baseline and experiment | Evidence and downside |

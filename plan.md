@@ -22,7 +22,11 @@ The CLI and local tests are implemented. M1 now includes explicit peer validatio
 - [ ] Failed generation before replacement preserves the old lock. Fault-injection and competing-writer tests leave no partial lock. Neither command downloads archives, creates node_modules or executes scripts.
 - [ ] Formatting, lint, unit, integration and CLI tests pass in the native matrix. Record tool versions and remaining incompatibilities. No install-speed claim is an M1 gate.
 
-## Subsequent gates
+## M2 · Public registry and verified acquisition
+
+Implemented registry resolution, direct version lookup, bounded concurrent fetch, per-user SHA-512 store, offline revalidation and terminal reporting. Windows local tests and an opt-in npm smoke test have run. Native Linux and macOS CI and interactive terminal checks remain open. See [benchmarks](BENCHMARKS.md). Adaptive scheduling awaits evidence. M3 has not started.
+
+## Milestone gates
 
 | Milestone | Scope | Exit evidence |
 | --- | --- | --- |

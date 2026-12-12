@@ -1,5 +1,7 @@
 # Working on Emerca
 
+M2 registry tests run against local HTTPS by default. Keep the public npm smoke test and release benchmark opt-in as described in [BENCHMARKS.md](BENCHMARKS.md). Preserve the acquisition boundary until M3 is requested.
+
 Emerca-JS/package-manager is a Rust project for the planned `emerca` CLI. Preserve the AGPL-3.0 licence, existing content and unrelated working changes.
 
 - Check Git status and [milestone scope](plan.md) first. M0 is documentation only. Start implementation only when requested.

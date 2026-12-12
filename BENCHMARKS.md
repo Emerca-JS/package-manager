@@ -1,6 +1,17 @@
 # Reproducible benchmark protocol
 
-Design only. No harness, runs or rankings exist. M1 can measure fixture resolution only. Cross-manager install comparisons wait for equivalent installation support.
+## M2 acquisition microbenchmark
+
+```text
+cargo test --locked --release --lib acquisition_bench -- --ignored --nocapture
+cargo test --locked --release --lib npm_smoke -- --ignored
+```
+
+The first command runs a local HTTPS test server and client in one process. The second contacts public npm for lodash 4.17.21, verifies the tarball and checks offline reuse. Both are excluded from ordinary tests. Keep public registry timing out of the benchmark.
+
+[Harness](src/registry_tests.rs) and [raw Windows samples](m2-windows.csv). Each CSV row contains a run, scenario and 30 elapsed microsecond samples in block order. The release test uses four Tokio worker threads and a pooled HTTP/1.1 loopback connection set. The server delays each body by 8 ms. Eight distinct synthetic entities contain 524288 copies of byte 0 through 7 respectively. No extraction is involved. The duplicate graph references entity zero eight times. The client checks request counts per sample. Seed once, then shuffle six scenarios per block with fastrand seed 42. Discard three warmup blocks. Time the acquisition API including graph validation and publication, excluding fixture generation and directory teardown. Cold means a new store, with a warm pool and uncontrolled OS caches. Offline uses a seeded store. Separate controls hash 4 MiB of byte 27 and write the same buffer in 64 KiB chunks with sync.
+
+Run A preceded the shared-client gate and bounded filesystem lock waits. Run B includes those changes. Run C explicitly flushes test response headers before delay. These are engineering observations with different conditions. No attribution of inter-run changes to individual optimizations. See [results](PERFORMANCE.md). The full future installation comparison protocol follows.
 
 ## Freeze the experiment
 
