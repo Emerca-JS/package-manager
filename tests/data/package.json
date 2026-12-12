@@ -1,0 +1,12 @@
+{
+  "dependencies": {
+    "b": "*",
+    "a": "^1"
+  },
+  "optionalDependencies": {
+    "missing": "*"
+  },
+  "scripts": {
+    "install": "exit 1"
+  }
+}

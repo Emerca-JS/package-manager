@@ -1,0 +1,45 @@
+# Rust architecture
+
+M1 implements resolution and lock replay. Later stages are proposals. Start with one Cargo package, a thin CLI and library modules. Add modules only when their behavior ships. Keep the resolver synchronous and independent of the transport runtime.
+
+## Data flow
+
+1. The CLI selects project root, mode and registry policy. Manifest parsing validates names and classifies specs before any external work.
+2. In resolve mode the graph builder asks for missing metadata by registry and package name. A fixture map answers in M1. Later the network scheduler can prefetch a frontier and return immutable records. Commit choices in sorted order independent of completion order.
+3. Resolve each request to the highest satisfying version in that snapshot. Reject ambiguous equal-precedence candidates in M1. Memoize by name and original range within one fixed registry and policy. Register a selected artifact before visiting children so cycles become edges. Use an iterative queue and cap nodes, edges and input bytes.
+4. Frozen mode validates the complete lock against root requests and policy, then reconstructs edges without metadata or version selection. A stale lock is an error. Offline mode separately prohibits network access, including missing tarball downloads.
+5. Later stages project the portable graph onto a target, plan paths, acquire verified archives, extract and populate a private sibling tree. Permit fetching while planning only for confirmed required artifacts. Validate the tree before publication. Builds are a separate trust decision.
+
+## Identity and lock schema 2
+
+A request is a name and range. An artifact is a registry, real name, exact version, canonical tarball URL and integrity set. Reject conflicting records for one registry/name/version. An instance adds inherited peer bindings during graph validation. Several instances can use one archive. Paths and queue positions never identify artifacts.
+
+The `emerca.lock` file is reviewable JSON. M1 stores schema and resolver policy versions, registry origin, sorted root edges and a packages map keyed by canonical name@version for the single registry. Each package records name, version, URL, integrity and dependency edges. Each edge joins a requests map to targets by dependency name. An absent optional target records a miss. Schema 2 replaces the proposed v1 before release because peer and optional declarations affect replay. Policy 1 rebuilds peer bindings from ancestor target maps, shadowing outer names with nearer providers. Visit each artifact and peer environment pair once. This avoids recursive keys in peer cycles. Multiple registries still require a schema change.
+
+Canonical bytes use UTF-8 without BOM, compact JSON, recursively byte-sorted keys, stable string escapes, sorted integrity tokens and one final LF. Reject duplicate keys before map conversion. Exclude timestamps, credentials, cache paths, host details and transient IDs. Check supported versions, root equality, target names and range satisfaction, integrity syntax, URL policy, reachability and closure. Reject unknown fields in lock records. Frozen replay checks consistency, not whether a newer version exists.
+
+On explicit lock generation serialize and validate before writing. Use an exclusive project writer lock, unique sibling temporary file, flush and sync, then platform-tested replacement. Preserve the previous lock on precommit failure. Frozen reads never rewrite. Lock-only generation is independent of installation.
+
+## M1 implementation boundaries
+
+The binary owns all filesystem access, including reading a single registry.json array, locking .emerca.writer with std::fs and persisting a synced tempfile. The library accepts byte slices. Input validation walks every JSON key with Serde, including ignored metadata. serde_json provides ordered JSON objects and a nesting limit below 128 containers. deno_semver handles npm grammar and matching. The semver crate enforces strict exact versions because npm-oriented parsers also accept loose input. url enforces canonical HTTPS URLs at https://registry.npmjs.org and base64 validates each SHA-512 token. anyhow adds CLI error context. No runtime transport or archive dependency is needed.
+
+Limits per operation are 8 MiB per document, 4096 registry records or locked artifacts, 16384 effective requests including peers, and 65536 units of peer traversal work (one plus visible peer names per outgoing edge per visited context). Package names allow 214 bytes, versions and ranges 256 bytes and integrity strings 2048 bytes. Every fixture contains name, version and dist with tarball and integrity. The CLI checks the full serialized round trip before replacement. Frozen validation cannot establish the authenticity of a self-consistent edited lock.
+
+## Installation and recovery after M1
+
+Use a per-user store of verified compressed blobs keyed by digest. Keep metadata separately by registry, package, representation and authentication scope. Lock each digest only for final publication and recheck after contention. Never hold a store lock across a network wait. Avoid acquiring multiple digest locks at once.
+
+Plan a conventional node_modules tree. Reserve direct names first, then place transitive requests in stable depth and name order at the highest legal ancestor. Reuse visible compatible targets only when the locked identity matches. Check every edge using Node lookup after placement, including cycles and shadowing. Fail explicitly on unsupported conflicts. Peer sets require a separate placement pass before enabling them.
+
+Keep staging and backup on the destination volume because [rename has platform constraints](https://doc.rust-lang.org/std/fs/fn.rename.html). Under the project writer lock, journal the intended lock and tree generations, retire the old tree, move staging into place and replace the lock if needed. Record durable phase changes and retain backups until both agree. Recover before the next mutation by checking actual generation markers against the journal. Restore the old pair on incomplete commit, stop on ambiguous state. Never remove an unrecognized tree. Two renames do not give readers an atomic snapshot. Test interruption at every transition.
+
+## Platform gates
+
+| Host | Required coverage |
+| --- | --- |
+| Windows / NTFS | Drive and UNC paths, reserved names, case collisions, reparse points, sharing violations, executable shims and long paths |
+| Linux / ext4 | Case sensitivity, executable modes, symlink containment, cross-device cache and limited file descriptors |
+| macOS / APFS | Case and Unicode aliases, clone availability, executable modes and copy fallback |
+
+Probe the actual volume. Use native paths internally and portable separators only in serialized data. No symlink privilege or clone support is required for baseline copies.

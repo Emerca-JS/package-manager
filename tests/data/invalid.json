@@ -1,0 +1,9 @@
+[
+  {"dependencies":{"../path":"1"}},
+  {"dependencies":{"a":"1 || latest"}},
+  {"dependencies":{"a":false}},
+  {"optionalDependencies":{"b":"^01.0.0"}},
+  {"peerDependenciesMeta":{"undeclared":{"optional":true}}},
+  {"workspaces":["packages/*"]},
+  {"dependencies":{"a":"https://example.invalid/archive.tgz"}}
+]
