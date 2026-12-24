@@ -314,3 +314,5 @@ EDM is not complete until all of the following are demonstrated:
 - UI is a client, never the owner of transfer state.
 - Registry infrastructure is deferred; source interfaces must not require us to build it now.
 - Keep M1/M2 working and migrate incrementally.
+
+Implementation status — The CLI now checkpoints strong-ETag responses with known sizes at 1 MiB intervals and on a drained interruption. Retrying the command validates If-Range, ETag, source, HTTP status and Content-Range. A rejected range restarts the transfer. SHA-512 is recomputed including the saved prefix. The terminal reads transfer and installation events directly. Persistent scheduling, interactive queue commands, edge routing and WebSocket service remain open.

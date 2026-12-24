@@ -87,11 +87,38 @@ pub fn manifest(v: &Value, root: bool) -> Result<super::Requests> {
         "os",
         "cpu",
         "libc",
-        "engines",
         "resolutions",
     ] {
         if obj.contains_key(key) {
             bail!("unsupported manifest field {key}")
+        }
+    }
+    if let Some(engines) = obj.get("engines") {
+        let engines = engines.as_object().context("invalid engines")?;
+        if let Some(node) = engines.get("node") {
+            let spec = node.as_str().context("invalid engines.node")?;
+            let req = super::range(spec)?;
+            static NODE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+            let installed = NODE.get_or_init(|| {
+                std::process::Command::new("node")
+                    .arg("--version")
+                    .env_remove("NODE_OPTIONS")
+                    .output()
+                    .ok()
+                    .filter(|o| o.status.success())
+                    .map(|o| {
+                        String::from_utf8_lossy(&o.stdout)
+                            .trim()
+                            .trim_start_matches('v')
+                            .to_owned()
+                    })
+                    .unwrap_or_default()
+            });
+            ensure!(!installed.is_empty(), "Node.js required ({spec})");
+            ensure!(
+                req.matches(&super::version(installed)?),
+                "requires Node {spec}, found {installed}"
+            );
         }
     }
     if root && obj.contains_key("devDependencies") {
@@ -111,7 +138,12 @@ pub fn manifest(v: &Value, root: bool) -> Result<super::Requests> {
                     typed(value.clone()).with_context(|| format!("invalid {k}"))?;
                 for (n, s) in &specs {
                     super::name(n)?;
-                    super::range(s).with_context(|| format!("{k} of {n}"))?;
+                    (if k == "peerDependencies" {
+                        super::peer_range(s)
+                    } else {
+                        super::range(s)
+                    })
+                    .with_context(|| format!("{k} of {n}"))?;
                 }
                 Ok(specs)
             }

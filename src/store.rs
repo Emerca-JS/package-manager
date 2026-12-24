@@ -1,15 +1,15 @@
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Result, bail, ensure};
 use sha2::{Digest, Sha512};
 use std::{
     fs::{self, File},
-    io::{BufWriter, Read, Write},
+    io::{BufWriter, Read, Seek, Write},
     path::{Path, PathBuf},
 };
 use tempfile::NamedTempFile;
 pub(crate) const MAX: usize = 256 * 1024 * 1024;
 
 pub(crate) struct Store {
-    root: PathBuf,
+    pub(crate) root: PathBuf,
     _session: File,
 }
 fn wait_lock(mut attempt: impl FnMut() -> std::result::Result<(), fs::TryLockError>) -> Result<()> {
@@ -40,7 +40,12 @@ impl Store {
         fs::create_dir_all(&root)?;
         let root = root.canonicalize()?;
         let tmp = root.join("tmp");
-        for path in [&tmp, &root.join("sha512"), &root.join("bad")] {
+        for path in [
+            &tmp,
+            &root.join("partial"),
+            &root.join("sha512"),
+            &root.join("bad"),
+        ] {
             fs::create_dir_all(path)?;
             ensure!(
                 fs::symlink_metadata(path)?.is_dir(),
@@ -78,10 +83,10 @@ impl Store {
         wait_lock(|| guard.try_lock())?;
         Ok(guard)
     }
-    fn check(&self, key: &str) -> Result<bool> {
+    fn check(&self, key: &str) -> Result<Option<File>> {
         let path = self.blob(key);
         let meta = match fs::symlink_metadata(&path) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             other => other?,
         };
         ensure!(meta.is_file(), "invalid cache entry");
@@ -97,7 +102,9 @@ impl Store {
                 hash.update(&buf[..n]);
             }
             if hex::encode(hash.finalize()) == key {
-                return Ok(true);
+                let mut file = input.into_inner();
+                file.rewind()?;
+                return Ok(Some(file));
             }
         }
         fs::rename(
@@ -109,19 +116,23 @@ impl Store {
         bail!("corrupt cache entry quarantined (SHA-512 mismatch), retry online")
     }
     pub fn lookup(&self, keys: &[String]) -> Result<bool> {
+        Ok(self.verified(keys)?.is_some())
+    }
+    pub fn verified(&self, keys: &[String]) -> Result<Option<File>> {
         for key in keys {
             if self.blob(key).try_exists()? {
                 let _lock = self.guard(key)?;
-                if self.check(key)? {
-                    return Ok(true);
+                if let Some(file) = self.check(key)? {
+                    return Ok(Some(file));
                 }
             }
         }
-        Ok(false)
+        Ok(None)
     }
     pub fn stage(
         &self,
         keys: &[String],
+        mut resume: Option<crate::partial::Partial>,
         mut rx: tokio::sync::mpsc::Receiver<Option<bytes::Bytes>>,
     ) -> Result<()> {
         let mut temp = tempfile::Builder::new()
@@ -130,11 +141,30 @@ impl Store {
         let mut hash = Sha512::new();
         {
             let mut out = BufWriter::with_capacity(65536, &mut temp);
-            while let Some(chunk) = rx.blocking_recv().context("download cancelled")? {
+            if let Some(p) = resume.as_mut() {
+                p.prefix(&mut out, &mut hash)?;
+            }
+            loop {
+                let chunk = match rx.blocking_recv() {
+                    Some(Some(c)) => c,
+                    Some(None) => break,
+                    None => {
+                        if let Some(p) = resume.as_mut() {
+                            p.save(&mut out)?;
+                        }
+                        bail!("download cancelled")
+                    }
+                };
                 hash.update(&chunk);
                 out.write_all(&chunk)?;
+                if let Some(p) = resume.as_mut() {
+                    p.record(&mut out, chunk.len() as u64)?;
+                }
             }
             out.flush()?;
+        }
+        if let Some(p) = resume.as_mut() {
+            p.clear()?;
         }
         let key = hex::encode(hash.finalize());
         ensure!(keys.contains(&key), "archive SHA-512 mismatch");
@@ -143,7 +173,7 @@ impl Store {
     fn publish(&self, key: &str, temp: NamedTempFile) -> Result<()> {
         temp.as_file().sync_all()?;
         let _lock = self.guard(key)?;
-        if !self.check(key)? {
+        if self.check(key)?.is_none() {
             temp.persist(self.blob(key))?;
         }
         Ok(())

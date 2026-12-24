@@ -1,6 +1,6 @@
 # Rust architecture
 
-M1 implements resolution and lock replay. M2 adds registry access and acquisition in the same Cargo package. Installation remains a proposal. The resolver stays synchronous and independent of the transport runtime.
+M1 implements resolution and lock replay. M2 adds registry access and acquisition in the same Cargo package. M3 installs from the same graph and blob store. The resolver stays synchronous and independent of the transport runtime.
 
 ## Data flow
 
@@ -8,7 +8,7 @@ M1 implements resolution and lock replay. M2 adds registry access and acquisitio
 2. In resolve mode the graph builder asks for missing metadata by registry and package name. A fixture map answers in M1. Later the network scheduler can prefetch a frontier and return immutable records. Commit choices in sorted order independent of completion order.
 3. Resolve each request to the highest satisfying version in that snapshot. Reject ambiguous equal-precedence candidates in M1. Memoize by name and original range within one fixed registry and policy. Register a selected artifact before visiting children so cycles become edges. Use an iterative queue and cap nodes, edges and input bytes.
 4. Frozen mode validates the complete lock against root requests and policy, then reconstructs edges without metadata or version selection. A stale lock is an error. Offline mode separately prohibits network access, including missing tarball downloads.
-5. Later stages project the portable graph onto a target, plan paths, acquire verified archives, extract and populate a private sibling tree. Permit fetching while planning only for confirmed required artifacts. Validate the tree before publication. Builds are a separate trust decision.
+5. Install replays or resolves, acquires verified archives, plans physical paths and checks or stages the tree. Builds remain disabled.
 
 ## Identity and lock schema 2
 
@@ -36,13 +36,17 @@ The lock is the durable package metadata index. The per-user store uses the dire
 
 The CLI consumes typed events on a separate renderer thread. terminal_size queries stderr on redraw. A single width-aware line avoids multi-line cursor control and the need for indicatif multi-progress state. Only verified cache hits or completed publications advance package counts. Several package identities may share a transfer.
 
-## Proposed installation and recovery after M2
+## M3 installation and recovery
 
-Use a per-user store of verified compressed blobs keyed by digest. Keep metadata separately by registry, package, representation and authentication scope. Lock each digest only for final publication and recheck after contention. Never hold a store lock across a network wait. Avoid acquiring multiple digest locks at once.
+The library planner reserves direct names and traverses sorted edges breadth first. Hoist to the highest ancestor with matching peer context, stopping at conflicts. Reserve skipped slots so later edges cannot shadow an earlier decision. Reuse only identical locked targets. Keep names with omitted optionals local when needed. A final Node-style ancestor lookup checks every request, omission and inherited peer binding. Reject unsupported layouts, including conflicts with absent optional peers. Limits are 64 levels, 16,384 placements and 65,536 work units counting requests and visible peer bindings per outgoing edge.
 
-Plan a conventional node_modules tree. Reserve direct names first, then place transitive requests in stable depth and name order at the highest legal ancestor. Reuse visible compatible targets only when the locked identity matches. Check every edge using Node lookup after placement, including cycles and shadowing. Fail explicitly on unsupported conflicts. Peer sets require a separate placement pass before enabling them.
+The linker reopens each selected blob under its digest lock, rehashes it and rewinds the same handle. M2 acquisition also verifies hits. This extra read keeps the installation boundary independent of earlier cache state. flate2 verifies gzip in a bounded stream. tar supplies raw records and header checks. Emerca validates effective paths and creates files itself instead of delegating unpacking. The archive manifest must match the locked name, version and normalized requests. See [limits](SECURITY.md).
 
-Keep staging and backup on the destination volume because [rename has platform constraints](https://doc.rust-lang.org/std/fs/fn.rename.html). Under the project writer lock, journal the intended lock and tree generations, retire the old tree, move staging into place and replace the lock if needed. Record durable phase changes and retain backups until both agree. Recover before the next mutation by checking actual generation markers against the journal. Restore the old pair on incomplete commit, stop on ambiguous state. Never remove an unrecognized tree. Two renames do not give readers an atomic snapshot. Test interruption at every transition.
+The shared store contains compressed archives only. Direct extraction to ordinary files provides copy isolation on every filesystem, including cross-volume installs. Hard links share mutations and modes. Package symlinks share mutations, change Node realpath lookup and can require Windows privileges. Reflinks could isolate writes but need an expanded source and volume support. Avoid that second cache and its integrity and eviction costs for now. POSIX command links are relative symlinks within the private tree. Windows uses shell and .cmd shims without link privileges.
+
+For an existing managed tree the same traversal compares file bytes, expected directories, command links or shim contents and entry counts. A match skips staging and preserves the lock and tree. Differences trigger a clean rebuild. This still reads and decompresses archives and changed projects can temporarily use two trees.
+
+The CLI holds .emerca.writer from recovery through installation. It persists .emerca-install with a generation nonce, intended lock digest and previous generation. Build in a private sibling .emerca-new-<nonce>, rename the previous managed tree to .emerca-old-<nonce>, rename staging into place and finally publish a newly generated lock if needed. A replay never rewrites its lock. A live matching generation and lock digest commit the transaction. Otherwise restore the backup on an incomplete swap. Cleanup verifies generation markers and removes them last. The next writer retries interrupted recovery. Unknown trees, links and ambiguous state stop publication. Readers may see a gap between renames. This covers process interruption, without promising power-loss durability or protection against concurrent external edits.
 
 ## Platform gates
 
@@ -53,3 +57,7 @@ Keep staging and backup on the destination volume because [rename has platform c
 | macOS / APFS | Case and Unicode aliases, clone availability, executable modes and copy fallback |
 
 Probe the actual volume. Use native paths internally and portable separators only in serialized data. No symlink privilege or clone support is required for baseline copies.
+
+The commands module handles explicit root scripts and graph inspection. Frozen ci shares install's writer, recovery and staging path and requires lock replay before acquisition.
+Schema 2 stays authoritative. Root development dependencies are combined before resolution. Production filtering walks reachable edges after full replay. Dependency edits journal both lock digests and a staged manifest fingerprint. Recovery finishes the manifest change after lock publication or restores the previous tree. Foreign import constructs registry records and requires canonical replay before publishing.
+Schema 3 wraps an npm v3 packages map for exact nested placement. Replay reconstructs the active platform view, checks nearest visible providers, and uses the shared transfer, storage, extraction and transaction engines.

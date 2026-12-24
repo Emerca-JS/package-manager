@@ -61,3 +61,7 @@ The full download-manager architecture is specified in [DOWNLOAD_MANAGER.md](DOW
 | M6 | Comparative evaluation and targeted tuning | Reproducible raw results for supported scenarios, resource trade-offs and regression checks |
 
 Begin collecting local baselines as each stage lands. Revisit sequencing when correctness evidence warrants it. A compatibility failure blocks a speed claim for that workload.
+
+## Integrated checkout status
+The installer subset and frozen ci are available independently of the unfinished M2.1 controls. See README.md for supported commands.
+The current worktree supports limited foreign import, package edits, production filtering, validated HTTP recovery and a per-user Windows installer. See README for limitations.

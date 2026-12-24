@@ -1,5 +1,10 @@
 #![forbid(unsafe_code)]
 pub mod acquisition;
+mod archive;
+mod linker;
+mod planner;
+mod tree;
+pub use linker::{materialize, verify_tree};
 mod input;
 pub mod registry;
 mod store;
@@ -48,6 +53,29 @@ fn version(s: &str) -> Result<Version> {
         "version exceeds npm integer limit"
     );
     Ok(v)
+}
+fn peer_range(s: &str) -> Result<VersionReq> {
+    ensure!(
+        s.len() <= 256 && s.is_ascii() && !s.bytes().any(|b| b.is_ascii_control()),
+        "invalid peer range"
+    );
+    // An unresolved tag cannot prove a peer match. Keep the raw request in the lock.
+    let mut branches = Vec::new();
+    for branch in s.split("||").map(str::trim) {
+        if VersionReq::parse_from_npm(branch).is_ok_and(|r| r.tag().is_some())
+            && branch
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        {
+            continue;
+        }
+        branches.push(branch);
+    }
+    ensure!(
+        !branches.is_empty(),
+        "peer requires an unresolved registry tag"
+    );
+    range(&branches.join(" || "))
 }
 fn range(s: &str) -> Result<VersionReq> {
     ensure!(
@@ -347,7 +375,7 @@ impl Graph {
             );
             for (n, s) in &r.peers {
                 name(n)?;
-                range(s)?;
+                peer_range(s)?;
                 ensure!(
                     !r.optional.contains_key(n) && !r.required.contains_key(n),
                     "overlapping peer {n} in {id}"
@@ -429,7 +457,7 @@ impl Graph {
                     .get(n)
                     .with_context(|| format!("{key} missing peer {n}@{s}"))?;
                 ensure!(
-                    provider != &key && range(s)?.matches(&versions[provider]),
+                    provider != &key && peer_range(s)?.matches(&versions[provider]),
                     "{key} peer {n}@{s} incompatible with {provider}"
                 );
             }
@@ -442,5 +470,58 @@ impl Graph {
         Ok(())
     }
 }
+mod partial;
 #[cfg(test)]
 mod registry_tests;
+
+/// Normalize root-only development dependencies before schema 2 resolution.
+pub fn project_input(bytes: &[u8], production: bool) -> Result<Vec<u8>> {
+    let mut root = json(bytes)?;
+    let obj = root.as_object_mut().context("invalid project")?;
+    if let Some(dev) = obj.remove("devDependencies") {
+        let dev: Specs = typed(dev)?;
+        if !production {
+            let deps = obj
+                .entry("dependencies")
+                .or_insert_with(|| serde_json::json!({}))
+                .as_object_mut()
+                .context("invalid dependencies")?;
+            for (name, spec) in dev {
+                deps.entry(name).or_insert(spec.into());
+            }
+        }
+    }
+    Ok(serde_json::to_vec(&root)?)
+}
+
+impl Graph {
+    /// Keep the full lock intact while pruning development-only paths.
+    pub fn production(mut self, original: &[u8]) -> Result<Self> {
+        self.root = manifest(&json(&project_input(original, true)?)?, true)?;
+        let names: Set<_> = self.root.children().map(|(n, _)| n.clone()).collect();
+        self.targets.retain(|n, _| names.contains(n));
+        let mut queue: VecDeque<_> = self.targets.values().cloned().collect();
+        let mut reachable = Set::new();
+        while let Some(id) = queue.pop_front() {
+            if reachable.insert(id.clone()) {
+                queue.extend(self.packages[&id].targets.values().cloned());
+            }
+        }
+        self.packages.retain(|id, _| reachable.contains(id));
+        self.validate()?;
+        Ok(self)
+    }
+}
+pub mod foreign;
+pub mod npm_layout;
+
+#[test]
+fn peer_tag_alternative_does_not_widen_range() {
+    let s = ">=3.0.0 || >=4.0.0 || insiders";
+    let req = peer_range(s).unwrap();
+    assert!(req.matches(&version("4.1.11").unwrap()));
+    assert!(!req.matches(&version("2.9.0").unwrap()));
+    assert!(peer_range("insiders").is_err());
+    assert!(range(s).is_err());
+    assert!(peer_range(">=3 || https://example.org").is_err());
+}
