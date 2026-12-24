@@ -1,15 +1,82 @@
-name: Rust
-on: [push, pull_request]
+name: EMERCA CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
 permissions:
   contents: read
+
+concurrency:
+  group: emerca-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
+  format:
+    name: Rust formatting
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo fmt --all --check
+
   verify:
+    name: Test and build (${{ matrix.os }})
     strategy:
+      fail-fast: false
       matrix:
         os: [windows-latest, ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-      - run: cargo fmt --check
-      - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: cargo test --locked
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Verify toolchain
+        run: |
+          rustc --version
+          node --version
+      - name: Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Run deterministic tests
+        run: cargo test --locked
+      - name: Build both release binaries
+        run: cargo build --release --bins --locked
+      - name: Smoke test release commands
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $bin = (Resolve-Path target/release).Path
+          $env:PATH = "$bin$([IO.Path]::PathSeparator)$env:PATH"
+          Set-Location $env:RUNNER_TEMP
+          emerca --version
+          if ($LASTEXITCODE) { throw "emerca failed" }
+          emercax --no-install node --version
+          if ($LASTEXITCODE) { throw "emercax failed" }
+          emerca init
+          if ($LASTEXITCODE) { throw "init failed" }
+          emerca install
+          if ($LASTEXITCODE) { throw "install failed" }
+          emerca ci --offline
+          if ($LASTEXITCODE) { throw "offline ci failed" }
+      - name: Build Windows NSIS installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $compiler = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'
+          if (!(Test-Path $compiler)) {
+            choco install nsis --yes --no-progress
+            if ($LASTEXITCODE) { throw "NSIS installation failed" }
+          }
+          ./installer/build.ps1 -Compiler $compiler
+      - name: Upload Windows installer
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: emerca-windows-x64
+          path: target/dist/*-setup.exe
+          if-no-files-found: error
+          retention-days: 7

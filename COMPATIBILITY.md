@@ -24,4 +24,14 @@ Use the [npm manifest reference](https://docs.npmjs.com/cli/v11/configuring-npm/
 
 [Range vectors](tests/data/ranges.json) were generated with npm semver 7.8.5 maxSatisfying over the listed versions. [Invalid manifests](tests/data/invalid.json) and the graph fixtures are hand-written synthetic inputs. The zero digest is for declaration validation only. Include 0.x caret boundaries, prerelease exclusion, build metadata, invalid names and empty ranges. Pin npm CLI for installation comparisons using the same registry snapshot. Compare resolved edges and runtime imports, not directory order. Record intentional differences and minimize disagreements into regression fixtures.
 
-Missing required peers fail, including at the root where no parent exists. An optional peer may be absent. An incompatible provider always fails. The nearest declared provider wins in each parent context. Auto-installation and placement remain future work. Optional failures must never hide a required path or an integrity failure. Foreign lockfile import, workspaces, patches and Plug’n’Play are outside M1. Leave other managers’ files untouched.
+Missing required peers fail, including at the root where no parent exists. An optional peer may be absent. An incompatible provider always fails. The nearest declared provider wins in each parent context. Automatic peer provisioning remains unsupported. Optional failures must never hide a required path or an integrity failure. Foreign lockfile import, workspaces, patches and Plug’n’Play are outside M1. Leave other managers’ files untouched.
+
+## M3 installation subset
+
+Install uses the M1 manifest subset and M2 registry policy, including explicit peers and optional misses. Direct names take precedence. Incompatible versions nest under consumers. Unsupported shadowing, peer layouts and executable collisions fail explicitly. No lifecycle scripts, automatic peer provisioning, platform projection or dev dependencies.
+
+Support string bin declarations (using the unscoped name) and command-to-path maps. Commands use ASCII alphanumerics, dots, underscores and hyphens, excluding leading dots, device names and Node interpreter collisions. Targets must be regular archive files using portable relative paths and a supported LF Node shebang. Other interpreters, flags, directories.bin and ambiguous command names are rejected. POSIX sets mode 0755 on bin targets and makes relative .bin links. Windows emits .cmd and shell shims. No PowerShell-specific launcher.
+
+Explicit root script execution does not include automatic pre/post hooks. Node ESM interop is tested by importing CommonJS fixtures.
+Current CLI extensions supersede earlier milestone limits on root devDependencies and engines.node. See README for supported foreign lock subsets. The CLI does not support complete command, lifecycle or workspace parity with other managers.
+Peer alternatives that are registry tags cannot satisfy a version check on their own. Numeric alternatives remain eligible. Supported npm v3 layouts can preserve nested versions and registry aliases during install.

@@ -54,3 +54,18 @@ Use three untimed practice runs and at least 30 measured randomized blocks per s
 Capture process-tree CPU and sampled peak summed RSS or Windows working set at a fixed recorded interval. Disclose shared-page double counting and missed short peaks. Record logical and allocated storage separately, accounting for shared files. Run intrusive profilers separately. Archive redacted commands, fixture hashes, raw samples, order seed and analysis revision.
 
 Report per-host median, p95, failure rate and paired elapsed-time ratios with 95% bootstrap intervals resampling blocks. Flag noisy tails. Repeat on a second session before making a claim. Publish workload-specific conclusions only, alongside memory and compatibility costs.
+
+## M3 Windows installation smoke measurements
+
+Single observations on Windows with Node 24.20.0, using separate new temporary projects without lockfiles. Each requested lodash 4.17.21, once 1.4.0, @types/ms 2.1.0 and ms 2.1.3. All four managers installed wrappy 1.0.2 transitively. The Node probe checked lodash and scoped versions, invoked once with ms twice (both returned 3600000) and resolved wrappy from once.
+
+| Tool | First install ms | Repeat ms | Logical node_modules bytes |
+| --- | ---: | ---: | ---: |
+| Emerca release | 2635 | 268 | 1431276 |
+| npm 11.19.0 | 3167 | 1300 | 1432783 |
+| pnpm 11.20.0 | 3229 | 521 | 1434718 |
+| Bun 1.4.4 | 4014 | 70 | 1431244 |
+
+PowerShell Stopwatch timed command invocation through exit. Emerca used an empty isolated store (327534 compressed bytes downloaded), then repeated and ran offline in 142 ms with the same tree generation. Other managers used existing caches. pnpm reused four packages. OS caches and network timing were uncontrolled. Logical bytes sum file lengths including manager metadata without following directory links. Allocated blocks, shared storage and global caches are excluded. These nonrandomized smoke checks do not satisfy the comparative protocol above or support a speed ranking.
+
+Commands used `emerca install`, `npm install --ignore-scripts --no-audit --no-fund --fetch-retries=0`, `pnpm install --ignore-workspace --ignore-scripts --fetch-retries=0` and `bun install --ignore-scripts`. An initial pnpm invocation without workspace isolation produced no install and failed the import probe. An initial Emerca run rejected the ms/ prefix of @types/ms. Both were rerun after addressing these issues. A separate Emerca project installed mkdirp 0.5.6 and minimist 1.2.8 online and offline, produced the mkdirp.cmd launcher and imported mkdirp from ESM.

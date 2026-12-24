@@ -102,6 +102,11 @@ async fn server(
                     let path = text.split_whitespace().nth(1).unwrap();
                     let r = handler(path, c.requests.fetch_add(1, SeqCst));
                     c.peak.fetch_max(c.active.fetch_add(1, SeqCst) + 1, SeqCst);
+                    if r.status.starts_with("206") {
+                        let lower = text.to_ascii_lowercase();
+                        assert!(lower.contains("range: bytes=3-\r\n"));
+                        assert!(lower.contains("if-range: \"v1\"\r\n"));
+                    }
                     let headers = format!(
                         "HTTP/1.1 {}\r\nContent-Length: {}\r\n\r\n",
                         r.status,
@@ -430,4 +435,52 @@ async fn acquisition_bench() {
         counts.requests.load(SeqCst),
         counts.connections.load(SeqCst)
     );
+}
+
+#[tokio::test]
+async fn resume_after_disconnect() {
+    for (reply, count) in [
+        (
+            "206 Partial Content\r\nETag: \"v1\"\r\nContent-Range: bytes 3-5/6",
+            2,
+        ),
+        (
+            "206 Partial Content\r\nETag: \"v2\"\r\nContent-Range: bytes 3-5/6",
+            3,
+        ),
+        (
+            "206 Partial Content\r\nETag: \"v1\"\r\nContent-Range: bytes 2-4/6",
+            3,
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let g = graph(&[b"abcdef"]);
+        let (client, _) = server(|_, _| Reply {
+            status: "200 OK\r\nETag: \"v1\"",
+            extra: 3,
+            ..ok(&b"abc"[..])
+        })
+        .await;
+        assert!(
+            client
+                .acquire(&g, dir.path().into(), 1, false)
+                .await
+                .is_err()
+        );
+        drop(client);
+        let (next, c) = server(move |_, i| {
+            if i == 0 {
+                Reply {
+                    status: reply,
+                    ..ok(&b"def"[..])
+                }
+            } else {
+                ok(&b"abcdef"[..])
+            }
+        })
+        .await;
+        next.acquire(&g, dir.path().into(), 1, false).await.unwrap();
+        assert_eq!(c.requests.load(SeqCst), count - 1);
+        next.acquire(&g, dir.path().into(), 1, true).await.unwrap();
+    }
 }

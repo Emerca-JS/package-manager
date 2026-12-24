@@ -13,9 +13,12 @@ use tokio::{
 
 pub enum Event {
     Total(usize),
+    Placed(usize, usize, String),
     Checking(String),
     Download(String),
     Bytes(usize),
+    Transfer(String, u64, Option<u64>),
+    Phase(&'static str),
     Retry(String, u8, String),
     Verifying(String),
     Verified(String, usize, bool),
@@ -42,6 +45,11 @@ impl Flights {
 }
 
 pub fn global_store() -> Result<PathBuf> {
+    if let Some(path) = std::env::var_os("EMERCA_STORE") {
+        let path = PathBuf::from(path);
+        ensure!(path.is_absolute(), "EMERCA_STORE must be absolute");
+        return Ok(path);
+    }
     Ok(dirs::cache_dir()
         .context("cannot determine user cache directory")?
         .join("Emerca/store/v1"))
@@ -57,13 +65,24 @@ impl RegistryClient {
     ) -> Result<()> {
         ensure!((1..=32).contains(&jobs), "concurrency must be 1 to 32");
         graph.validate()?;
-        (self.progress)(Event::Total(graph.packages.len()));
-        if graph.packages.is_empty() {
+        self.acquire_packages(&graph.packages, path, jobs, offline)
+            .await
+    }
+    pub(crate) async fn acquire_packages(
+        &self,
+        packages: &Map<String, crate::Package>,
+        path: PathBuf,
+        jobs: usize,
+        offline: bool,
+    ) -> Result<()> {
+        ensure!((1..=32).contains(&jobs), "invalid jobs");
+        (self.progress)(Event::Total(packages.len()));
+        if packages.is_empty() {
             return Ok(());
         }
         let store = Arc::new(spawn_blocking(move || Store::open(path)).await??);
         let mut groups = Map::new();
-        for (id, p) in &graph.packages {
+        for (id, p) in packages {
             groups
                 .entry(&p.dist.integrity)
                 .or_insert((id, &p.dist.tarball, 0))
@@ -74,10 +93,7 @@ impl RegistryClient {
             if workers.len() == jobs {
                 workers.join_next().await.unwrap()??;
             }
-            let keys = integrity
-                .split(' ')
-                .map(|s| STANDARD.decode(&s[7..]).map(hex::encode))
-                .collect::<Result<Vec<_>, _>>()?;
+            let keys = digest_keys(integrity)?;
             let client = self.clone();
             let store = store.clone();
             let id = id.clone();
@@ -115,11 +131,58 @@ impl RegistryClient {
         }
         ensure!(!offline, "offline cache miss, run emerca fetch online");
         (self.progress)(Event::Download(id.into()));
-        let response = self.get(id, url, false).await?.context("missing archive")?;
+        let mut partial = crate::partial::Partial::open(&store, &keys[0], url)?;
+        let mut response = None;
+        if let Some(p) = partial.as_ref()
+            && let Some(range) = p.range()
+        {
+            response = tokio::time::timeout(
+                std::time::Duration::from_secs(120),
+                self.request(id, url, false, Some(range)),
+            )
+            .await??;
+            if response
+                .as_ref()
+                .is_some_and(|r| r.status() == 206 && !p.matches(r))
+            {
+                response = None;
+            }
+        }
+        let response = match response {
+            Some(r) => r,
+            None => self.get(id, url, false).await?.context("missing archive")?,
+        };
+        if response.status() == 200
+            && let Some(p) = partial.as_mut()
+            && !p.reset(&response, url)?
+        {
+            partial = None;
+        }
+
+        let mut received = if response.status() == 206 {
+            partial.as_ref().and_then(|p| p.range()).map_or(0, |r| r.0)
+        } else {
+            0
+        };
+        let total = response
+            .content_length()
+            .and_then(|n| n.checked_add(received));
+        (self.progress)(Event::Transfer(id.into(), received, total));
         let mut body = Body::new(response, MAX)?;
         let (tx, rx) = mpsc::channel(4);
-        let writer = spawn_blocking(move || store.stage(&keys, rx));
-        while let Some(chunk) = body.next().await? {
+        let writer = spawn_blocking(move || store.stage(&keys, partial, rx));
+        loop {
+            let chunk = match body.next().await {
+                Ok(Some(c)) => c,
+                Ok(None) => break,
+                Err(e) => {
+                    drop(tx);
+                    let _ = writer.await?;
+                    return Err(e);
+                }
+            };
+            received += chunk.len() as u64;
+            (self.progress)(Event::Transfer(id.into(), received, total));
             (self.progress)(Event::Bytes(chunk.len()));
             if tx.send(Some(chunk)).await.is_err() {
                 break;
@@ -131,4 +194,11 @@ impl RegistryClient {
         writer.await??;
         Ok(false)
     }
+}
+
+pub(crate) fn digest_keys(integrity: &str) -> Result<Vec<String>> {
+    Ok(integrity
+        .split(' ')
+        .map(|s| STANDARD.decode(&s[7..]).map(hex::encode))
+        .collect::<Result<_, _>>()?)
 }

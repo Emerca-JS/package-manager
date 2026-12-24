@@ -32,12 +32,21 @@ impl RegistryClient {
         path: &str,
         metadata: bool,
     ) -> Result<Option<Response>> {
-        timeout(Duration::from_secs(120), self.request(id, path, metadata))
-            .await
-            .context("registry deadline exceeded")?
+        timeout(
+            Duration::from_secs(120),
+            self.request(id, path, metadata, None),
+        )
+        .await
+        .context("registry deadline exceeded")?
     }
 
-    async fn request(&self, id: &str, path: &str, metadata: bool) -> Result<Option<Response>> {
+    pub(crate) async fn request(
+        &self,
+        id: &str,
+        path: &str,
+        metadata: bool,
+        range: Option<(u64, &str)>,
+    ) -> Result<Option<Response>> {
         let mut url = Url::parse(path)?;
         let mut redirects = 0;
         let mut retries = 0;
@@ -50,7 +59,7 @@ impl RegistryClient {
                     && url.fragment().is_none(),
                 "unsafe registry redirect"
             );
-            let result = self
+            let req = self
                 .http
                 .get(url.clone())
                 .header(ACCEPT_ENCODING, "identity")
@@ -61,15 +70,21 @@ impl RegistryClient {
                     } else {
                         "*/*"
                     },
-                )
-                .send()
-                .await;
+                );
+            let req = if let Some((offset, tag)) = range {
+                req.header("Range", format!("bytes={offset}-"))
+                    .header("If-Range", tag)
+            } else {
+                req
+            };
+            let result = req.send().await;
             let mut delay = Duration::from_millis((200 << retries) + fastrand::u64(0..100));
             let reason = match result {
                 Ok(r) => {
                     let status = r.status().as_u16();
                     match status {
-                        200 => {
+                        416 if range.is_some() => return Ok(None),
+                        200 | 206 if status == 200 || range.is_some() => {
                             ensure!(
                                 r.headers()
                                     .get_all(CONTENT_ENCODING)
@@ -128,7 +143,7 @@ pub(crate) fn builder() -> reqwest::ClientBuilder {
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
         .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(90))
+        .timeout(Duration::from_secs(900))
         .read_timeout(Duration::from_secs(20))
         .user_agent(concat!("emerca/", env!("CARGO_PKG_VERSION")))
 }
@@ -188,6 +203,21 @@ impl MetadataProvider for RegistryClient {
     }
 }
 impl RegistryClient {
+    pub async fn latest_version(&self, package: &str) -> Result<String> {
+        name(package)?;
+        let url = format!("{ORIGIN}/{}/latest", package.replace('/', "%2f"));
+        let data = self
+            .document(package, &url)
+            .await?
+            .context("package not found")?;
+        let manifest = json(&data)?;
+        ensure!(manifest["name"] == package, "registry package mismatch");
+        let pin = manifest["version"]
+            .as_str()
+            .context("missing latest version")?;
+        version(pin)?;
+        Ok(pin.into())
+    }
     /// Fetch a single pinned manifest without requesting its entire version history.
     pub async fn exact(&self, package: &str, pin: &str) -> Result<Option<Value>> {
         name(package)?;
